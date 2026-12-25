@@ -23,36 +23,27 @@ jobs:
           set -e
           export ANDROID_HOME=/usr/local/lib/android/sdk
           BUILD_TOOLS=$(ls -1 $ANDROID_HOME/build-tools | sort -V | tail -n 1)
-          PLATFORM=$(ls -1 $ANDROID_HOME/platforms | sort -V | tail -n 1)
-          echo "Using BUILD_TOOLS=$BUILD_TOOLS, PLATFORM=$PLATFORM"
+          PLATFORM=$(ls -1 $ANDROID_HOME/platforms | grep -E 'android-[0-9]+$' | sort -V | tail -n 1)
+          echo "BUILD_TOOLS=$BUILD_TOOLS PLATFORM=$PLATFORM"
 
-          rm -rf build_apk && mkdir -p build_apk/src/com/monir/penalty build_apk/res/values build_apk/assets build_apk/gen build_apk/obj build_apk/dex
+          rm -rf apk_work && mkdir -p apk_work/src/com/monir/penalty apk_work/res/values apk_work/flat apk_work/assets apk_work/gen apk_work/obj apk_work/dex
 
           if [ -f "monir_penalty.html" ]; then
-            cp monir_penalty.html build_apk/assets/index.html
+            cp monir_penalty.html apk_work/assets/index.html
           elif [ -f "index.html" ]; then
-            cp index.html build_apk/assets/index.html
+            cp index.html apk_work/assets/index.html
           else
-            echo "<h1>Penalty Game</h1>" > build_apk/assets/index.html
+            echo "<h1>Penalty Game</h1>" > apk_work/assets/index.html
           fi
 
-          cat << 'EOF' > build_apk/res/values/strings.xml
-          <resources>
-            <string name="app_name">Monir Penalty Shootout</string>
-          </resources>
-          EOF
+          printf '<resources><string name="app_name">Monir Penalty Shootout</string></resources>\n' > apk_work/res/values/strings.xml
 
-          cat << 'EOF' > build_apk/AndroidManifest.xml
+          cat << 'EOF' > apk_work/AndroidManifest.xml
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="com.monir.penalty">
             <uses-permission android:name="android.permission.INTERNET" />
-            <application
-                android:label="@string/app_name"
-                android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-              <activity
-                  android:name=".MainActivity"
-                  android:exported="true"
-                  android:screenOrientation="portrait">
+            <application android:label="@string/app_name">
+              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN" />
                   <category android:name="android.intent.category.LAUNCHER" />
@@ -62,7 +53,7 @@ jobs:
           </manifest>
           EOF
 
-          cat << 'EOF' > build_apk/src/com/monir/penalty/MainActivity.java
+          cat << 'EOF' > apk_work/src/com/monir/penalty/MainActivity.java
           package com.monir.penalty;
 
           import android.app.Activity;
@@ -76,10 +67,10 @@ jobs:
             protected void onCreate(Bundle savedInstanceState) {
               super.onCreate(savedInstanceState);
               WebView webView = new WebView(this);
-              WebSettings settings = webView.getSettings();
-              settings.setJavaScriptEnabled(true);
-              settings.setDomStorageEnabled(true);
-              settings.setAllowFileAccess(true);
+              WebSettings s = webView.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setAllowFileAccess(true);
               webView.setWebViewClient(new WebViewClient());
               webView.loadUrl("file:///android_asset/index.html");
               setContentView(webView);
@@ -87,47 +78,46 @@ jobs:
           }
           EOF
 
-          $ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt2 compile --dir build_apk/res -o build_apk/res.zip
+          $ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt2 compile --dir apk_work/res -o apk_work/flat/
           $ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt2 link \
-            -o build_apk/unsigned.apk \
-            -I $ANDROID_HOME/platforms/$PLATFORM/android.jar \
-            --manifest build_apk/AndroidManifest.xml \
-            --java build_apk/gen \
-            --asset-dir build_apk/assets \
-            -R build_apk/res.zip \
-            --auto-add-overlay
+            -o apk_work/unsigned.apk \
+            -I "$ANDROID_HOME/platforms/$PLATFORM/android.jar" \
+            --manifest apk_work/AndroidManifest.xml \
+            --java apk_work/gen \
+            -A apk_work/assets \
+            apk_work/flat/*.flat
 
           javac -source 1.8 -target 1.8 \
-            -bootclasspath $ANDROID_HOME/platforms/$PLATFORM/android.jar \
-            -d build_apk/obj \
-            build_apk/gen/com/monir/penalty/R.java \
-            build_apk/src/com/monir/penalty/MainActivity.java
+            -bootclasspath "$ANDROID_HOME/platforms/$PLATFORM/android.jar" \
+            -d apk_work/obj \
+            apk_work/gen/com/monir/penalty/R.java \
+            apk_work/src/com/monir/penalty/MainActivity.java
 
           $ANDROID_HOME/build-tools/$BUILD_TOOLS/d8 \
-            --lib $ANDROID_HOME/platforms/$PLATFORM/android.jar \
-            --output build_apk/dex \
-            $(find build_apk/obj -name "*.class")
+            --lib "$ANDROID_HOME/platforms/$PLATFORM/android.jar" \
+            --output apk_work/dex \
+            $(find apk_work/obj -name "*.class")
 
-          cp build_apk/unsigned.apk build_apk/aligned.apk
-          cd build_apk/dex && zip -q ../aligned.apk classes.dex && cd ../..
+          cp apk_work/unsigned.apk apk_work/aligned.apk
+          (cd apk_work/dex && zip -q ../aligned.apk classes.dex)
 
-          $ANDROID_HOME/build-tools/$BUILD_TOOLS/zipalign -p -f 4 build_apk/aligned.apk build_apk/aligned_final.apk
+          $ANDROID_HOME/build-tools/$BUILD_TOOLS/zipalign -p -f 4 apk_work/aligned.apk apk_work/aligned_final.apk
 
-          keytool -genkeypair -v -keystore build_apk/debug.keystore \
+          keytool -genkeypair -v -keystore apk_work/debug.keystore \
             -storepass android -keypass android -alias androiddebugkey \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Monir,O=Penalty,C=BD"
 
           $ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner sign \
-            --ks build_apk/debug.keystore \
+            --ks apk_work/debug.keystore \
             --ks-key-pass android --ks-pass android \
-            --out build_apk/app-debug.apk \
-            build_apk/aligned_final.apk
+            --out apk_work/app-debug.apk \
+            apk_work/aligned_final.apk
 
-          ls -lh build_apk/app-debug.apk
+          ls -lh apk_work/app-debug.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Monir-Penalty-APK
-          path: build_apk/app-debug.apk
+          path: apk_work/app-debug.apk
